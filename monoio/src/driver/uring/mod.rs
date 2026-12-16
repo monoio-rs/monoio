@@ -216,8 +216,11 @@ impl IoUringDriver {
     fn inner_park(&self, timeout: Option<Duration>) -> io::Result<()> {
         let inner = unsafe { &mut *self.inner.get() };
 
+        // Without EXT_ARG, submit without waiting rather than enqueueing a zero-duration
+        // timeout and waiting for its completion.
+        let submit_only = !inner.ext_arg && timeout == Some(Duration::ZERO);
         #[allow(unused_mut)]
-        let mut need_wait = true;
+        let mut need_wait = !submit_only;
 
         #[cfg(feature = "sync")]
         {
@@ -300,8 +303,11 @@ impl IoUringDriver {
                 inner.uring.submit_and_wait(1)?;
             }
         } else {
-            // Submit only
             inner.uring.submit()?;
+            #[cfg(feature = "poll-io")]
+            if submit_only && !inner.poller_installed {
+                inner.poll.tick(Some(Duration::ZERO))?;
+            }
         }
 
         // Set status as awake

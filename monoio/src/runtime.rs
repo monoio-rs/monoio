@@ -1,4 +1,7 @@
-use std::future::Future;
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 #[cfg(any(all(target_os = "linux", feature = "iouring"), feature = "legacy"))]
 use crate::time::TimeDriver;
@@ -133,6 +136,19 @@ impl<D> Runtime<D> {
         F: Future,
         D: Driver,
     {
+        self.block_on_with_idle_spin(future, Duration::ZERO)
+    }
+
+    /// Drive `future` to completion, polling I/O and timers without waiting for up to `window`
+    /// after the last batch of task polls. A new batch restarts the window; an empty poll does
+    /// not. A zero window is equivalent to [`Self::block_on`].
+    ///
+    /// Spinning can reduce wake-up latency at the cost of keeping the runtime thread busy.
+    pub fn block_on_with_idle_spin<F>(&mut self, future: F, window: Duration) -> F::Output
+    where
+        F: Future,
+        D: Driver,
+    {
         assert!(
             !CURRENT.is_set(),
             "Can not start a runtime inside a runtime"
@@ -150,12 +166,15 @@ impl<D> Runtime<D> {
 
                 let mut join = std::pin::pin!(join);
                 set_poll();
+                let mut last_activity = None;
                 loop {
+                    let mut ran_task = false;
                     loop {
                         // Consume all tasks(with max round to prevent io starvation)
                         let mut max_round = self.context.tasks.len() * 2;
                         while let Some(t) = self.context.tasks.pop() {
                             t.run();
+                            ran_task = true;
                             if max_round == 0 {
                                 // maybe there's a looping task
                                 break;
@@ -166,15 +185,13 @@ impl<D> Runtime<D> {
 
                         // Check main future
                         while should_poll() {
-                            // check if ready
+                            ran_task = true;
                             if let std::task::Poll::Ready(t) = join.as_mut().poll(cx) {
                                 return t;
                             }
                         }
 
                         if self.context.tasks.is_empty() {
-                            // No task to execute, we should wait for io blockingly
-                            // Hot path
                             break;
                         }
 
@@ -182,12 +199,24 @@ impl<D> Runtime<D> {
                         let _ = self.driver.submit();
                     }
 
-                    // Wait and Process CQ(the error is ignored for not debug mode)
+                    let spin = !window.is_zero() && {
+                        let now = Instant::now();
+                        if ran_task {
+                            last_activity = Some(now);
+                        }
+                        last_activity.is_some_and(|last| now.duration_since(last) < window)
+                    };
+                    let park_result = if spin {
+                        self.driver.park_timeout(Duration::ZERO)
+                    } else {
+                        self.driver.park()
+                    };
+
                     #[cfg(not(all(debug_assertions, feature = "debug")))]
-                    let _ = self.driver.park();
+                    let _ = park_result;
 
                     #[cfg(all(debug_assertions, feature = "debug"))]
-                    if let Err(e) = self.driver.park() {
+                    if let Err(e) = park_result {
                         trace!("park error: {:?}", e);
                     }
                 }
@@ -226,14 +255,22 @@ where
     where
         F: Future,
     {
+        self.block_on_with_idle_spin(future, Duration::ZERO)
+    }
+
+    /// See [`Runtime::block_on_with_idle_spin`].
+    pub fn block_on_with_idle_spin<F>(&mut self, future: F, window: Duration) -> F::Output
+    where
+        F: Future,
+    {
         match self {
             FusionRuntime::Uring(inner) => {
                 info!("Monoio is running with io_uring driver");
-                inner.block_on(future)
+                inner.block_on_with_idle_spin(future, window)
             }
             FusionRuntime::Legacy(inner) => {
                 info!("Monoio is running with legacy driver");
-                inner.block_on(future)
+                inner.block_on_with_idle_spin(future, window)
             }
         }
     }
@@ -249,8 +286,16 @@ where
     where
         F: Future,
     {
+        self.block_on_with_idle_spin(future, Duration::ZERO)
+    }
+
+    /// See [`Runtime::block_on_with_idle_spin`].
+    pub fn block_on_with_idle_spin<F>(&mut self, future: F, window: Duration) -> F::Output
+    where
+        F: Future,
+    {
         match self {
-            FusionRuntime::Legacy(inner) => inner.block_on(future),
+            FusionRuntime::Legacy(inner) => inner.block_on_with_idle_spin(future, window),
         }
     }
 }
@@ -265,8 +310,16 @@ where
     where
         F: Future,
     {
+        self.block_on_with_idle_spin(future, Duration::ZERO)
+    }
+
+    /// See [`Runtime::block_on_with_idle_spin`].
+    pub fn block_on_with_idle_spin<F>(&mut self, future: F, window: Duration) -> F::Output
+    where
+        F: Future,
+    {
         match self {
-            FusionRuntime::Uring(inner) => inner.block_on(future),
+            FusionRuntime::Uring(inner) => inner.block_on_with_idle_spin(future, window),
         }
     }
 }
@@ -402,6 +455,126 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "legacy")]
+    #[test]
+    fn idle_spin_stops_on_idle_and_restarts_after_a_wake() {
+        use std::{cell::RefCell, io, task::Poll};
+
+        use super::*;
+
+        #[derive(Default)]
+        struct DriverProbe {
+            steps: RefCell<Vec<&'static str>>,
+            waker: RefCell<Option<std::task::Waker>>,
+        }
+
+        impl Driver for &DriverProbe {
+            fn with<R>(&self, f: impl FnOnce() -> R) -> R {
+                f()
+            }
+
+            fn submit(&self) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn park(&self) -> io::Result<()> {
+                self.steps.borrow_mut().push("wait");
+                self.waker.borrow_mut().take().unwrap().wake();
+                Ok(())
+            }
+
+            fn park_timeout(&self, timeout: Duration) -> io::Result<()> {
+                assert_eq!(Duration::ZERO, timeout);
+                let mut steps = self.steps.borrow_mut();
+                assert_ne!(
+                    steps.last(),
+                    Some(&"spin"),
+                    "idle polls must not rearm spin"
+                );
+                steps.push("spin");
+                // Expire the spin window before the scheduler tries to park again.
+                std::thread::sleep(Duration::from_millis(10));
+                Ok(())
+            }
+
+            #[cfg(feature = "sync")]
+            type Unpark = <LegacyDriver as Driver>::Unpark;
+
+            #[cfg(feature = "sync")]
+            fn unpark(&self) -> Self::Unpark {
+                unreachable!("the test wakes tasks on the runtime thread")
+            }
+        }
+
+        let Runtime { context, .. } = crate::RuntimeBuilder::<LegacyDriver>::new()
+            .build()
+            .unwrap();
+        let probe = DriverProbe::default();
+        let mut rt = Runtime::new(context, &probe);
+        rt.block_on_with_idle_spin(
+            futures::future::poll_fn(|cx| {
+                let steps = probe.steps.borrow();
+                if steps.len() >= 4 {
+                    return Poll::Ready(());
+                }
+                assert!(matches!(steps.len(), 0 | 2));
+                *probe.waker.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            }),
+            Duration::from_millis(10),
+        );
+        assert_eq!(*probe.steps.borrow(), ["spin", "wait", "spin", "wait"]);
+
+        probe.steps.borrow_mut().clear();
+        rt.block_on(futures::future::poll_fn(|cx| {
+            if probe.steps.borrow().is_empty() {
+                *probe.waker.borrow_mut() = Some(cx.waker().clone());
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }));
+        assert_eq!(*probe.steps.borrow(), ["wait"]);
+    }
+
+    #[cfg(any(feature = "legacy", all(target_os = "linux", feature = "iouring")))]
+    fn timer_during_idle_spin<D>(mut rt: super::Runtime<D>)
+    where
+        D: super::Driver,
+    {
+        use std::time::{Duration, Instant};
+
+        let window = Duration::from_secs(5);
+        let start = Instant::now();
+        rt.block_on_with_idle_spin(
+            async { crate::time::sleep(Duration::from_millis(10)).await },
+            window,
+        );
+        assert!(start.elapsed() < window);
+    }
+
+    #[cfg(feature = "legacy")]
+    #[test]
+    fn legacy_timer_during_idle_spin() {
+        timer_during_idle_spin(
+            crate::RuntimeBuilder::<crate::LegacyDriver>::new()
+                .enable_timer()
+                .build()
+                .unwrap(),
+        );
+    }
+
+    #[cfg(all(target_os = "linux", feature = "iouring"))]
+    #[test]
+    fn uring_timer_during_idle_spin() {
+        timer_during_idle_spin(
+            crate::RuntimeBuilder::<crate::IoUringDriver>::new()
+                .enable_timer()
+                .build()
+                .unwrap(),
+        );
+    }
+
     #[cfg(all(feature = "sync", target_os = "linux", feature = "iouring"))]
     #[test]
     fn across_thread() {
