@@ -30,7 +30,7 @@ where
 ///
 /// monoio cannot guarantee whether the custom object can be
 /// safely split to divided objects. Users should ensure the read
-/// operations are indenpendence from the write ones, the methods
+/// operations are independent from the write ones, the methods
 /// from `AsyncReadRent` and `AsyncWriteRent` can execute concurrently.
 pub unsafe trait Split {}
 

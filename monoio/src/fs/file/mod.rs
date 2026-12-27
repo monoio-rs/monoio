@@ -165,7 +165,7 @@ impl File {
     ///     - this function will change the file pointer, but the `pos` always start from the begin
     ///       of file.
     ///
-    /// Addtionally,
+    /// Additionally,
     ///
     /// - On Unix and Windows (without the `iouring` feature enabled or not support the `iouring`):
     ///     - If the sync feature is enabled and the thread pool is attached, this operation will be
