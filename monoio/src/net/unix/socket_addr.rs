@@ -200,7 +200,7 @@ pub(crate) fn socket_addr(path: &Path) -> io::Result<(libc::sockaddr_un, libc::s
     let mut socklen = offset + bytes.len();
 
     match bytes.first() {
-        // The struct has already been zeroes so the null byte for pathname
+        // The struct has already been zeroed so the null byte for pathname
         // addresses is already there.
         Some(&0) | None => {}
         Some(_) => socklen += 1,

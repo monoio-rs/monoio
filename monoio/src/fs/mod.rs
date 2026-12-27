@@ -112,7 +112,7 @@ macro_rules! asyncify_op {
             let fd = fd.as_raw_fd();
             #[cfg(windows)]
             let fd = fd.as_raw_handle() as _;
-            // Safety: Due to the trait `IoBuf*/IoVecBuf*` require the implemet of `*_ptr`
+            // Safety: Due to the trait `IoBuf*/IoVecBuf*` require the implementation of `*_ptr`
             // should return the same address, it should be safe to convert it to `usize`
             // and then convert back.
             let buf_ptr = $buf_ptr_expr(&mut buf) as usize;
@@ -137,7 +137,7 @@ macro_rules! asyncify_op {
             let fd = fd.as_raw_fd();
             #[cfg(windows)]
             let fd = fd.as_raw_handle() as _;
-            // Safety: Due to the trait `IoBuf*/IoVecBuf*` require the implemet of `*_ptr`
+            // Safety: Due to the trait `IoBuf*/IoVecBuf*` require the implementation of `*_ptr`
             // should return the same address, it should be safe to convert it to `usize`
             // and then convert back.
             let buf_ptr = $buf_ptr_expr(&mut buf) as usize;

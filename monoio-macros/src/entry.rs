@@ -305,7 +305,7 @@ fn parse_knobs(mut input: syn::ItemFn, is_test: bool, config: FinalConfig) -> To
 
         let threads = config.threads.unwrap();
         let threads_expr = if threads == 0 {
-            // auto detected parallism
+            // auto detected parallelism
             quote!(::std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1))

@@ -40,7 +40,7 @@ pub unsafe trait IoVecBuf: Unpin + 'static {
     fn read_wsabuf_len(&self) -> usize;
 }
 
-/// A intermediate struct that impl IoVecBuf and IoVecBufMut.
+/// An intermediate struct that impl IoVecBuf and IoVecBufMut.
 #[derive(Clone)]
 pub struct VecBuf {
     #[cfg(unix)]

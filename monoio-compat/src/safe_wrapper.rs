@@ -10,7 +10,7 @@ use crate::{box_future::MaybeArmedBoxFuture, buf::Buf};
 
 /// A wrapper for stream with ownership that impl AsyncReadRent and AsyncWriteRent.
 /// The Wrapper will impl tokio AsyncRead and AsyncWrite.
-/// Mainly used for compatible.
+/// Mainly used for compatibility.
 pub struct StreamWrapper<T> {
     stream: UnsafeCell<T>,
     read_buf: Option<Buf>,
